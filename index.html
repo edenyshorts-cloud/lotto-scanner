@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>로또 제외 번호 추출기</title>
-    <script src="https://unpkg.com/html5-qrcode"></script>
+    <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
     <style>
         body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; text-align: center; background: #f8f9fa; padding: 20px; color: #333; }
         h1 { font-size: 1.5rem; margin-bottom: 5px; }
@@ -53,7 +53,7 @@
 <body>
 
     <h1>🎰 로또 제외 번호 추출기</h1>
-    <p style="font-size:0.7rem; color:#aaa; margin-top:-16px; margin-bottom:14px;">v1.8 · 중복 없는 균등 조합 검증</p>
+    <p style="font-size:0.7rem; color:#aaa; margin-top:-16px; margin-bottom:14px;">v1.9.2 · 중복 없는 기본 게임 우선 생성</p>
     <p style="font-size:0.75rem; color:#888; margin-top:-8px;">💡 QR이 흐릿하면 폰을 15~20cm 거리에 두고 천천히 움직여 보세요. 화면의 영상을 한 번 탭하면 초점을 다시 잡습니다(지원 기기).</p>
     <p>구매한 로또 용지가 몇 장인지 먼저 선택해주세요.</p>
 
@@ -64,12 +64,21 @@
     </div>
 
     <div id="set-select-container" style="display:none; max-width: 420px; margin: 40px auto; background: white; border-radius: 12px; padding: 24px; box-shadow: 0 4px 12px rgba(0,0,0,0.08);">
-        <h2 style="font-size: 1.1rem; margin-bottom: 20px; color: #2c3e50;">몇 세트의 번호 조합을 만들까요?</h2>
-        <button class="choice-btn" onclick="selectSetCount(1)">1세트<br><span style="font-weight:normal; font-size:0.8rem;">(5개)</span></button>
-        <button class="choice-btn" onclick="selectSetCount(2)">2세트<br><span style="font-weight:normal; font-size:0.8rem;">(10개)</span></button>
+        <h2 style="font-size: 1.1rem; margin-bottom: 20px; color: #2c3e50;">미사용 번호 분석 및 구매 금액 선택</h2>
+        <p id="capacity-info" style="white-space:pre-line"></p>
+        <button class="choice-btn" id="set-one" onclick="selectSetCount(1)">1세트<br><span style="font-weight:normal; font-size:0.8rem;">(5게임 · 5,000원)</span></button>
+        <button class="choice-btn" id="set-two" onclick="selectSetCount(2)">2세트<br><span style="font-weight:normal; font-size:0.8rem;">(10게임 · 10,000원)</span></button>
+        <button class="choice-btn" id="set-base" onclick="selectSetCount(0)">기본 게임</button>
+        <button class="retry-btn" onclick="location.reload()">처음으로</button>
     </div>
 
     <div id="scan-status"></div>
+    <div id="scan-tools" style="display:none;max-width:500px;margin:10px auto">
+      <button class="retry-btn" onclick="switchCamera()">카메라 변경 / 다시 시작</button>
+      <button class="retry-btn" onclick="document.getElementById('photo-input').click()">사진 촬영 또는 앨범에서 QR 읽기</button>
+      <input id="photo-input" type="file" accept="image/*" hidden onchange="readPhoto(this)">
+      <button class="retry-btn" onclick="location.reload()">처음으로</button>
+    </div>
     <div id="reader"></div>
     <div id="camera-controls" style="display:none; max-width:500px; margin:10px auto 0 auto;"></div>
 
@@ -85,6 +94,7 @@
         <h3 style="color: #e67e22;" id="combo-title">🔥 제외수 기반 무작위 추천 조합</h3>
         <div class="section-box" id="random-combinations"></div>
 
+        <button class="retry-btn" onclick="document.getElementById('result-container').style.display='none';showCapacity()">구매 수량 다시 선택</button>
         <button class="retry-btn" onclick="location.reload();">새로 스캔하기</button>
 
         <div style="margin-top:20px; padding:12px; background:#fffbe6; border:1px dashed #e6c200; border-radius:8px; font-size:0.8rem; word-break:break-all;">
@@ -181,6 +191,39 @@
             return result;
         }
 
+        // 기본 게임은 서로 번호가 겹치지 않도록 먼저 확정한다.
+        function generatePriorityCombos(pool, target) {
+            if (!Number.isInteger(target) || target < 0 || target > 10 || target > nChooseK(pool.length,6)) throw new Error('생성 수량 오류');
+            if (!target) return [];
+            const base = Math.min(target, Math.floor(pool.length/6));
+            const key = c => [...c].sort((a,b)=>a-b).join(',');
+            const order = shuffleArray(pool);
+            const fixed = Array.from({length:base},(_,i)=>order.slice(i*6,i*6+6));
+            // 각 단계에서 사용 횟수가 낮은 번호부터 선택한다. 동률은 무작위.
+            // 중복 조합으로 막히면 추가 게임만 다시 시도한다.
+            for (let attempt=0;attempt<2000;attempt++) {
+                const combos=fixed.map(c=>[...c]), seen=new Set(combos.map(key));
+                const counts=new Map(pool.map(n=>[n,0]));
+                combos.flat().forEach(n=>counts.set(n,counts.get(n)+1));
+                while(combos.length<target) {
+                    let next=null;
+                    for(let trial=0;trial<200;trial++) {
+                        const c=shuffleArray(pool).sort((a,b)=>counts.get(a)-counts.get(b)).slice(0,6);
+                        if(!seen.has(key(c))) {next=c;break;}
+                    }
+                    if(!next) break;
+                    combos.push(shuffleArray(next)); seen.add(key(next));
+                    next.forEach(n=>counts.set(n,counts.get(n)+1));
+                }
+                if(combos.length===target) {
+                    validateCombos(pool,target,6,combos);
+                    if(new Set(combos.slice(0,base).flat()).size!==base*6) throw new Error('기본 게임 중복');
+                    return combos;
+                }
+            }
+            throw new Error('추가 조합 생성 실패. 다시 시도해 주세요.');
+        }
+
         function validateCombos(pool, target, size, combos) {
             const allowed = new Set(pool), seen = new Set();
             const counts = new Map(pool.map(n => [n,0]));
@@ -219,17 +262,22 @@
         const rawVValues = []; // 디버그용: 스캔된 원본 v 파라미터 문자열
 
         let html5QrCode = null;
+        let busy = false, starting = false, cameraIndex = -1;
+        let perTicketGames = [];
 
         function selectTicketCount(count) {
             ticketCount = count;
             document.getElementById("select-container").style.display = "none";
-            document.getElementById("set-select-container").style.display = "block";
+            beginScan();
         }
 
         function selectSetCount(count) {
+            const n=45-combinedSelectedSet.size;
+            const requested=count===0?Math.floor(n/6):count*5;
+            if(scansDone!==ticketCount || requested<1 || requested>nChooseK(n,6)) return;
             setCount = count;
             document.getElementById("set-select-container").style.display = "none";
-            beginScan();
+            showResult();
         }
 
         function beginScan() {
@@ -237,6 +285,8 @@
             firstRound = null;
             combinedSelectedSet.clear();
             perTicketNumbers.length = 0;
+            rawVValues.length = 0; perTicketGames = [];
+            document.getElementById("scan-tools").style.display = "block";
 
             document.getElementById("scan-status").style.display = "block";
             document.getElementById("reader").style.display = "block";
@@ -255,81 +305,61 @@
             }
         }
 
-        function initScanner() {
-            html5QrCode = new Html5Qrcode("reader");
-
-            // 기본(기존 v1.5) 설정: 가장 호환성이 검증된 방식 - 개선 설정이 실패할 때의 대비책
-            const baseConfig = {
-                fps: 10,
-                qrbox: function(viewfinderWidth, viewfinderHeight) {
-                    const minEdgeId = Math.min(viewfinderWidth, viewfinderHeight);
-                    const qrboxSize = Math.floor(minEdgeId * 0.7);
-                    return { width: qrboxSize, height: qrboxSize };
+        async function stopScanner() {
+            hideCameraControls();
+            if (!html5QrCode) return;
+            const scanner = html5QrCode;
+            if (scanner.isScanning) await scanner.stop();
+            scanner.clear();
+            html5QrCode = null;
+        }
+        async function initScanner(cameraId = null) {
+            if (starting || busy || scansDone >= ticketCount) return;
+            starting = true;
+            try {
+                if (typeof Html5Qrcode === 'undefined') throw new Error('QR 라이브러리 로딩 실패');
+                await stopScanner();
+                const source = cameraId ? {deviceId:{exact:cameraId}} : {facingMode:'environment'};
+                const qrbox = (w,h) => {const n=Math.floor(Math.min(w,h)*0.85);return {width:n,height:n};};
+                const profiles = [
+                    {fps:10, qrbox, videoConstraints:{...source,width:{ideal:1280},height:{ideal:720},advanced:[{focusMode:'continuous'}]}},
+                    {fps:8, qrbox}, {fps:5}
+                ];
+                let last;
+                for (let i=0;i<profiles.length;i++) {
+                    try {
+                        html5QrCode = new Html5Qrcode('reader',{formatsToSupport:[Html5QrcodeSupportedFormats.QR_CODE]});
+                        await html5QrCode.start(i===2?{facingMode:'environment'}:source,profiles[i],onScanSuccess);
+                        setupCameraControls(); updateStatusText(); return;
+                    } catch(e) {last=e; await stopScanner();}
                 }
-            };
-
-            // 개선 설정: 인식 영역 확대, 초당 시도 횟수 증가, 고해상도, 반전 디코딩 생략
-            const buildEnhancedConfig = (cameraId) => ({
-                fps: 15,
-                qrbox: function(viewfinderWidth, viewfinderHeight) {
-                    const minEdgeId = Math.min(viewfinderWidth, viewfinderHeight);
-                    // 인식 영역을 85%로 넓혀서 QR이 영역 안에 들어오기만 하면 잡히도록 함
-                    const qrboxSize = Math.floor(minEdgeId * 0.85);
-                    return { width: qrboxSize, height: qrboxSize };
-                },
-                // 종이에 인쇄된 QR은 좌우반전되지 않으므로 반전 디코딩 시도를 꺼서 프레임당 작업량을 절반으로
-                disableFlip: true,
-                videoConstraints: {
-                    // 기존에 쓰던 후면 카메라 선택을 그대로 유지
-                    ...(cameraId ? { deviceId: { exact: cameraId } } : { facingMode: "environment" }),
-                    // 해상도를 높여서 작은 QR의 칸이 뭉개지지 않게 함 (초점이 약간 흐려도 읽힐 여지가 커짐)
-                    width: { ideal: 1920 },
-                    height: { ideal: 1080 },
-                    // 지원 기기에서만 적용, 미지원이면 무시됨
-                    advanced: [{ focusMode: "continuous" }]
-                }
-            });
-
-            const showCameraError = (err) => {
-                const msg = (err && (err.message || err.name || err.toString())) || '알 수 없는 오류';
-                document.getElementById("scan-status").innerHTML =
-                    `<span style="color:#e74c3c;">📷 카메라를 열 수 없습니다.</span><br>
-                     <span style="font-size:0.75rem; color:#888; word-break:break-all;">${msg}</span><br>
-                     <span style="font-size:0.75rem; color:#888;">· 카카오톡/인스타그램 등 앱 내부 브라우저라면 Safari로 직접 열어주세요.<br>· 설정 > Safari > 카메라 권한을 확인해주세요.</span>`;
-            };
-
-            // 개선 설정으로 시작 → 실패하면 기존 v1.5 설정으로 자동 재시도
-            const startWith = (cameraId) => {
-                const startParam = cameraId ? { deviceId: cameraId } : { facingMode: "environment" };
-                html5QrCode.start(startParam, buildEnhancedConfig(cameraId), onScanSuccess)
-                    .then(() => setupCameraControls())
-                    .catch(() => {
-                        // 개선 설정이 안 맞는 기기일 때: 새로 만들어서 기존 방식으로 시작
-                        try { document.getElementById("reader").innerHTML = ''; } catch (e) {}
-                        html5QrCode = new Html5Qrcode("reader");
-                        html5QrCode.start(startParam, baseConfig, onScanSuccess)
-                            .then(() => setupCameraControls())
-                            .catch(showCameraError);
-                    });
-            };
-
-            Html5Qrcode.getCameras().then(devices => {
-                if (devices && devices.length > 0) {
-                    let cameraId = devices[devices.length - 1].id;
-                    for (let device of devices) {
-                        if (device.label.toLowerCase().includes('back') || device.label.toLowerCase().includes('환경')) {
-                            cameraId = device.id;
-                            break;
-                        }
-                    }
-                    startWith(cameraId);
-                } else {
-                    startWith(null);
-                }
-            }).catch(err => {
-                // 카메라 목록 조회 자체가 실패한 경우(주로 권한 거부) -> facingMode로 한 번 더 시도
-                startWith(null);
-            });
+                throw last;
+            } catch(e) {document.getElementById('scan-status').textContent='카메라 실행 실패: '+(e.message||e)+' / 사진 인식 또는 다시 시작을 이용하세요.';}
+            finally {starting=false;}
+        }
+        async function switchCamera() {
+            if (busy || starting) return;
+            try {
+                const devices=await Html5Qrcode.getCameras();
+                if (!devices.length) return initScanner();
+                cameraIndex=(cameraIndex+1)%devices.length;
+                await initScanner(devices[cameraIndex].id);
+            } catch(e) {await initScanner();}
+        }
+        async function readPhoto(input) {
+            const file=input.files[0]; input.value='';
+            if (!file || busy || starting || scansDone>=ticketCount) return;
+            busy=true;
+            let decoded;
+            try {
+                await stopScanner();
+                html5QrCode=new Html5Qrcode('reader',{formatsToSupport:[Html5QrcodeSupportedFormats.QR_CODE]});
+                decoded=await html5QrCode.scanFile(file,true);
+                await stopScanner();
+            } catch(e) {document.getElementById('scan-status').textContent='사진 QR 인식 실패. 우측 상단 QR만 잘 보이게 다시 촬영하세요.';}
+            finally {busy=false;}
+            if(decoded) await onScanSuccess(decoded);
+            if(scansDone<ticketCount && !html5QrCode?.isScanning) await initScanner();
         }
 
         // ===== 카메라 보조 기능: 연속 초점, 탭하여 초점, 줌 슬라이더, 플래시 =====
@@ -410,67 +440,64 @@
             if (el) { el.innerHTML = ''; el.style.display = 'none'; }
         }
 
-        function onScanSuccess(decodedText) {
-            if (!decodedText.includes("dhlottery.co.kr")) return; // 로또 주소 아닐 시 무시
-
-            try {
-                // 중복 실행 방지를 위해 스캐너 즉시 멈춤
-                hideCameraControls();
-                html5QrCode.stop().then(() => {
-                    const urlParams = new URLSearchParams(decodedText.split('?')[1]);
-                    const vData = urlParams.get('v');
-                    if (!vData) return;
-
-                    rawVValues.push(vData); // 디버그용 원본 문자열 저장
-
-                    const round = parseInt(vData.substring(0, 4));
-                    const gamesData = vData.substring(4);
-
-                    // 게임 1개당 13자리: [게임구분 1자리] + [번호 6개 x 2자리 = 12자리]
-                    // QR 데이터 끝에는 발행번호/체크섬으로 보이는 부가 데이터가 더 붙어있어서
-                    // 무작정 블록 개수를 계산하면 안 되고, 블록을 하나씩 읽으면서
-                    // "번호 6개가 전부 1~45 범위이고 중복이 없는" 정상 게임일 때만 채택한다.
-                    // 그렇지 않은 블록을 만나면 부가 데이터로 판단하고 그 자리에서 멈춘다.
-                    const BLOCK_SIZE = 13;
-                    const ticketSet = new Set();
-                    let pos = 0;
-                    while (pos + BLOCK_SIZE <= gamesData.length) {
-                        const block = gamesData.substring(pos, pos + BLOCK_SIZE);
-                        const numsPart = block.substring(1); // 게임구분 1자리 제외
-                        const nums = numsPart.match(/\d{2}/g);
-                        if (!nums || nums.length !== 6) break;
-
-                        const parsedNums = nums.map(n => parseInt(n, 10));
-                        const isValidGame = parsedNums.every(n => n >= 1 && n <= 45)
-                            && new Set(parsedNums).size === 6;
-                        if (!isValidGame) break; // 유효하지 않으면 부가 데이터로 판단, 파싱 중단
-
-                        parsedNums.forEach(n => ticketSet.add(n));
-                        pos += BLOCK_SIZE;
-                    }
-                    if (ticketSet.size === 0) return;
-
-                    if (firstRound === null) firstRound = round;
-
-                    const ticketNums = Array.from(ticketSet).sort((a, b) => a - b);
-                    perTicketNumbers.push(ticketNums);
-                    ticketNums.forEach(n => combinedSelectedSet.add(n));
-
-                    scansDone += 1;
-
-                    if (scansDone < ticketCount) {
-                        // 아직 스캔할 용지가 남음 -> 스캐너 재시작
-                        updateStatusText();
-                        initScanner();
-                    } else {
-                        // 모든 용지 스캔 완료 -> 결과 표시
-                        showResult();
-                    }
-                }).catch(err => console.error("스톱 에러:", err));
-
-            } catch (error) {
-                console.error("오류 발생", error);
+        function parseLotteryQR(decodedText) {
+            const url = new URL(decodedText.trim());
+            if (!['http:', 'https:'].includes(url.protocol) ||
+                url.hostname !== 'qr.dhlottery.co.kr' || url.username ||
+                url.password || url.port || url.pathname !== '/') {
+                throw new Error('동행복권 QR 주소가 아닙니다.');
             }
+            const values = url.searchParams.getAll('v');
+            if (values.length !== 1) throw new Error('QR 번호 데이터가 없거나 중복되었습니다.');
+            const vData = values[0];
+            const match = /^(\d{4})((?:q\d{12}){1,5})(\d{18})$/.exec(vData);
+            if (!match || Number(match[1]) === 0) {
+                throw new Error('지원하지 않는 QR 형식입니다. 자동 1~5게임 형식을 확인해 주세요.');
+            }
+            const games = match[2].match(/q\d{12}/g).map(block => {
+                const numbers = block.slice(1).match(/\d{2}/g).map(Number);
+                if (numbers.some(n => n < 1 || n > 45) || new Set(numbers).size !== 6) {
+                    throw new Error('게임 번호 범위 또는 중복 오류입니다.');
+                }
+                return numbers;
+            });
+            return { round: Number(match[1]), games, vData,
+                numbers: [...new Set(games.flat())].sort((a,b) => a-b) };
+        }
+
+        async function onScanSuccess(decodedText) {
+            if (busy || starting || scansDone>=ticketCount) return;
+            let ticket;
+            try {ticket=parseLotteryQR(decodedText);} catch(e) {
+                document.getElementById('scan-status').textContent='QR 확인 실패: '+e.message; return;
+            }
+            if(rawVValues.includes(ticket.vData)) {document.getElementById('scan-status').textContent='이미 읽은 용지입니다. 다음 용지를 비추세요.';return;}
+            if(firstRound!==null && firstRound!==ticket.round) {document.getElementById('scan-status').textContent='회차가 다릅니다. 같은 회차 용지를 비추세요.';return;}
+            busy=true;
+            try {
+                if(firstRound===null) firstRound=ticket.round;
+                rawVValues.push(ticket.vData); perTicketGames.push(ticket.games);
+                perTicketNumbers.push(ticket.numbers); ticket.numbers.forEach(n=>combinedSelectedSet.add(n)); scansDone++;
+                if(scansDone<ticketCount) {updateStatusText();return;}
+                try {await stopScanner();} catch(e) {document.querySelectorAll('#reader video').forEach(v=>v.srcObject?.getTracks().forEach(t=>t.stop()));}
+                showCapacity();
+            } finally {busy=false;}
+        }
+        function showCapacity() {
+            const missing=getAllNumbers().filter(n=>!combinedSelectedSet.has(n));
+            const max=nChooseK(missing.length,6);
+            document.getElementById('scan-tools').style.display='none';
+            document.getElementById('scan-status').style.display='none';
+            document.getElementById('reader').style.display='none';
+            const base=Math.floor(missing.length/6), rest=missing.length%6;
+            const recommended=missing.length<=30?5:10;
+            document.getElementById('capacity-info').textContent=`미사용 번호 ${missing.length}개: ${missing.join(', ')}\n번호 중복 없는 최대 ${base}게임 · 잔여 ${rest}개\n${max>=recommended?'권장 구매: '+recommended+'게임 ('+(recommended*1000).toLocaleString()+'원)':'가능한 수량만 선택해 주세요.'}`;
+            document.getElementById('set-one').disabled=max<5;
+            document.getElementById('set-two').disabled=max<10;
+            document.getElementById('set-base').disabled=base===0;
+            document.getElementById('set-base').textContent=`기본 ${base}게임 (${(base*1000).toLocaleString()}원)`;
+            if(max===0) {setCount=0;showResult();return;}
+            document.getElementById('set-select-container').style.display='block';
         }
 
         function showResult() {
@@ -500,14 +527,14 @@
                 // 요청한 세트 수만큼(1세트=5개, 2세트=10개) 게임을 만들되,
                 // 제외 번호 개수가 적어서 만들 수 있는 "서로 다른 조합"의 최대치보다 많이 요청했다면
                 // 만들 수 있는 최대 개수까지만 생성한다 (중복 조합 방지).
-                const requestedGames = setCount * 5;
+                const requestedGames = setCount===0 ? Math.floor(missingNumbers.length/6) : setCount*5;
                 const maxPossibleGames = nChooseK(missingNumbers.length, 6);
                 const gamesToGenerate = Math.min(requestedGames, maxPossibleGames);
 
                 // 제외 번호가 최대한 고르게(빠짐없이, 중복 최소로) 쓰이도록 균등 배분
                 let combos;
                 try {
-                    combos = generateBalancedCombos(missingNumbers, gamesToGenerate, 6);
+                    combos = generatePriorityCombos(missingNumbers, gamesToGenerate);
                 } catch (err) {
                     document.getElementById("random-combinations").textContent = "조합 검증 실패: " + err.message;
                     document.getElementById("result-container").style.display = "block";
@@ -524,13 +551,14 @@
                 document.getElementById("combo-title").innerText =
                     `🔥 제외수 기반 무작위 추천 조합 (${combos.length}게임)`;
 
-                let comboHtml = '';
+                const baseGames=Math.min(combos.length,Math.floor(missingNumbers.length/6));
+                let comboHtml = `<p>기본 ${baseGames}게임 + 추가 ${combos.length-baseGames}게임 · ${(combos.length*1000).toLocaleString()}원</p>`;
                 combos.forEach((nums, i) => {
                     // A~E를 반복하고, 2번째 세트부터는 -2, -3 … 을 붙임 (A, B, C, D, E, A-2, B-2 …)
                     const label = `${String.fromCharCode(65 + (i % 5))}${i >= 5 ? '-' + (Math.floor(i / 5) + 1) : ''} 조합`;
                     const sortedNums = [...nums].sort((a, b) => a - b);
                     comboHtml += `<div class="game-row">
-                        <div><span class="game-label">${label}</span>${nums.map(n => `<span class="mini-num">${n}</span>`).join('')}</div>
+                        <div><span class="game-label">${label} · ${i<baseGames?"기본":"추가"}</span>${nums.map(n => `<span class="mini-num">${n}</span>`).join('')}</div>
                         <div style="margin-top:6px;"><span class="game-label" style="font-size:0.65rem;">오름차순</span>${sortedNums.map(n => `<span class="num-box random-num">${n}</span>`).join('')}</div>
                     </div>`;
                 });
@@ -561,9 +589,7 @@
             }
 
             // 디버그용: 스캔된 원본 v 파라미터 문자열을 그대로 표시
-            document.getElementById("debug-raw").innerHTML = rawVValues
-                .map((v, idx) => `${idx + 1}번 용지: <code>${v}</code>`)
-                .join('<br>');
+            document.getElementById("debug-raw").textContent = rawVValues.map((v,idx)=>`${idx+1}번 용지: ${v}`).join("\n");
 
             document.getElementById("result-container").style.display = "block";
         }
